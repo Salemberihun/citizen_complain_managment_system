@@ -1,0 +1,326 @@
+{% extends "base.html" %}
+{% block body%}
+  <title>{% block title %}Submit Complaint{% endblock%}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='submit_style.css')}}">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+
+    #map {
+      height: 100%;
+      width: 100%;
+      border-radius: 8px;
+      box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+    }
+    
+    .map-container {
+      position: relative;
+      height: 400px;
+      margin-bottom: 15px;
+    }
+    
+    .location-status {
+      background-color: #4CAF50;
+      color: white;
+      padding: 8px 12px;
+      border-radius: 4px;
+      position: absolute;
+      bottom: 10px;
+      left: 10px;
+      z-index: 1000;
+      font-size: 14px;
+      pointer-events: none;
+    }
+    
+    .location-error {
+      color: #f44336;
+      font-size: 14px;
+      margin-top: 5px;
+      display: none;
+    }
+    
+    /* Map controls */
+    .map-controls {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      z-index: 1000;
+      background: white;
+      padding: 5px;
+      border-radius: 4px;
+      box-shadow: 0 0 10px rgba(0,0,0,0.2);
+    }
+    
+    .map-controls button {
+      display: block;
+      width: 100%;
+      margin: 4px 0;
+      padding: 6px 12px;
+      background: #f8f9fa;
+      border: 1px solid #ddd;
+      border-radius: 4px;
+      cursor: pointer;
+      font-size: 14px;
+    }
+    
+    .map-controls button:hover {
+      background: #e9ecef;
+    }
+    
+    .map-controls button.active {
+      background: #007bff;
+      color: white;
+      border-color: #006fe6;
+    }
+    
+    /* Loading indicator */
+    .loading {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      z-index: 1000;
+      background: rgba(255,255,255,0.8);
+      padding: 10px 15px;
+      border-radius: 4px;
+      font-size: 14px;
+    }
+  </style>
+</head>
+
+<body>
+
+
+  <div class="submit-container">
+    <h2>Submit Complaint</h2>
+
+    <div class="form-wrapper">
+      <div class="form-left">
+        <form id="report-form" action="{{ url_for('routes_bp.submit') }}" method="POST" enctype="multipart/form-data">
+          {{ form.hidden_tag() }}
+
+          <!-- Category dropdown -->
+          <div class="form-group">
+            <label for="category">Issue Type</label>
+            {{ form.category(class="form-control", id="category") }}
+          </div>
+
+          <!-- Description -->
+          <div class="form-group">
+            <label for="description">Description</label>
+            {{ form.description(class="form-control", id="description", placeholder="Please describe the issue in detail") }}
+          </div>
+
+          <!-- Upload Photo -->
+          <div class="form-group">
+            <label for="photo">Upload Photo (Optional)</label>
+            {{ form.image(class="form-control-file", id="photo", onchange="previewImage(event)") }}
+            <div id="image-preview">No image selected</div>
+          </div>
+
+          <!-- Hidden latitude and longitude -->
+          {{ form.latitude(id="latitude", type="hidden") }}
+          {{ form.longitude(id="longitude", type="hidden") }}
+          
+          <!-- Location validation error -->
+          <div id="location-error" class="location-error">
+            Please select a location on the map
+          </div>
+
+          <!-- Submit Button -->
+          <button type="submit" class="btn btn-primary" onclick="return validateForm()">Submit Complaint</button>
+        </form>
+      </div>
+
+      <div class="form-right">
+        <div class="map-container">
+          <div id="map"></div>
+          <div class="map-controls">
+            <button id="satellite-btn" class="active">Satellite</button>
+            <button id="street-btn">Street</button>
+          </div>
+          <div class="location-status" id="location-display">Detecting your location...</div>
+          <div class="loading" id="loading-indicator">Loading map...</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    // Initialize variables
+    let map, marker, satelliteLayer, streetLayer;
+    let locationFound = false;
+    
+    // Initialize the map
+    function initMap() {
+      // Hide loading indicator when map is ready
+      document.getElementById('loading-indicator').style.display = 'none';
+      
+      // Create map instance
+      map = L.map('map');
+      
+      // Define tile layers
+      satelliteLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+        attribution: 'Satellite imagery © Esri',
+        maxZoom: 19
+      });
+      
+      streetLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '© OpenStreetMap contributors',
+        maxZoom: 19
+      });
+      
+      // Add default layer (satellite)
+      satelliteLayer.addTo(map);
+      
+      // Custom icon for the marker
+      const customIcon = L.icon({
+        iconUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-icon.png',
+        iconSize: [25, 41],
+        iconAnchor: [12, 41],
+        popupAnchor: [1, -34]
+      });
+      
+      // Create marker (initially hidden)
+      marker = L.marker([0, 0], {
+        draggable: true,
+        icon: customIcon
+      }).addTo(map);
+      marker.setOpacity(0);
+      
+      // Try to get user's location automatically
+      locateUser();
+      
+      // Layer control functionality
+      document.getElementById('satellite-btn').addEventListener('click', function() {
+        map.removeLayer(streetLayer);
+        satelliteLayer.addTo(map);
+        this.classList.add('active');
+        document.getElementById('street-btn').classList.remove('active');
+      });
+      
+      document.getElementById('street-btn').addEventListener('click', function() {
+        map.removeLayer(satelliteLayer);
+        streetLayer.addTo(map);
+        this.classList.add('active');
+        document.getElementById('satellite-btn').classList.remove('active');
+      });
+      
+      // Click event to set location manually
+      map.on('click', function(e) {
+        setLocation(e.latlng.lat, e.latlng.lng);
+      });
+      
+      // Update marker position on drag
+      marker.on('dragend', function(e) {
+        const latlng = marker.getLatLng();
+        setLocation(latlng.lat, latlng.lng);
+      });
+    }
+    
+    // Locate user automatically
+    function locateUser() {
+      if (navigator.geolocation) {
+        updateLocationStatus('Detecting your location...');
+        
+        navigator.geolocation.getCurrentPosition(
+          function(position) {
+            const lat = position.coords.latitude;
+            const lng = position.coords.longitude;
+            setLocation(lat, lng);
+            map.setView([lat, lng], 16);
+            updateLocationStatus(`Your location: ${lat.toFixed(5)}, ${lng.toFixed(5)}`);
+            locationFound = true;
+          },
+          function(error) {
+            console.log("Location access error:", error);
+            // Default to Riyadh coordinates if geolocation fails
+            setLocation(24.7136, 46.6753);
+            map.setView([24.7136, 46.6753], 13);
+            updateLocationStatus('Please select your location on the map');
+          },
+          {
+            enableHighAccuracy: true,
+            timeout: 10000,
+            maximumAge: 0
+          }
+        );
+      } else {
+        console.log("Geolocation not supported");
+        // Fallback to default coordinates
+        setLocation(24.7136, 46.6753);
+        map.setView([24.7136, 46.6753], 13);
+        updateLocationStatus('Please select your location on the map');
+      }
+    }
+    
+    // Set location coordinates
+    function setLocation(lat, lng) {
+      // Update marker
+      marker.setLatLng([lat, lng]);
+      marker.setOpacity(1);
+      
+      // Update form fields
+      document.getElementById('latitude').value = lat;
+      document.getElementById('longitude').value = lng;
+      
+      // Update status display
+      updateLocationStatus(`Selected location: ${lat.toFixed(5)}, ${lng.toFixed(5)}`);
+      locationFound = true;
+    }
+    
+    // Update location status display
+    function updateLocationStatus(message) {
+      const display = document.getElementById('location-display');
+      display.textContent = message;
+    }
+    
+    // Form validation
+    function validateForm() {
+      const lat = document.getElementById('latitude').value;
+      const lng = document.getElementById('longitude').value;
+      const errorElement = document.getElementById('location-error');
+      
+      if (!locationFound || !lat || !lng || lat == 0 || lng == 0) {
+        errorElement.style.display = 'block';
+        errorElement.textContent = 'Please select a location on the map';
+        map.scrollIntoView({behavior: 'smooth'});
+        return false;
+      }
+      
+      errorElement.style.display = 'none';
+      return true;
+    }
+    
+    // Image preview
+    function previewImage(event) {
+      const preview = document.getElementById('image-preview');
+      const file = event.target.files[0];
+      const maxSize = 5 * 1024 * 1024; // 5MB
+
+      if (file) {
+        if (file.size > maxSize) {
+          preview.innerHTML = "File too large (max 5MB)";
+          event.target.value = "";
+          return;
+        }
+        
+        const reader = new FileReader();
+        reader.onload = function(e) {
+          preview.innerHTML = `<img src="${e.target.result}" alt="Preview" style="max-width: 100%; max-height: 200px;">`;
+        };
+        reader.readAsDataURL(file);
+      } else {
+        preview.innerHTML = "No image selected";
+      }
+    }
+
+    function toggleMenu() {
+      const menu = document.getElementById('side-menu');
+      menu.classList.toggle('open');
+    }
+    
+    // Initialize the map when page loads
+    window.addEventListener('load', initMap);
+  </script>  
+{% endblock%}
